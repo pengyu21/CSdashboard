@@ -293,14 +293,15 @@ class BrowserHub:
       4) set_page_load_timeout 으로 한 탭 hang 방지
       5) maybe_recycle 로 장시간 구동 시 브라우저 재시작(메모리 정리)
       6) collect 실패는 예외로 올려 호출부가 시트를 건드리지 않게 함
-      7) 로그인 실패(캡챠 등) 시 그 채널을 LOGIN_BACKOFF_SEC 동안 건너뜀
-         → 매 사이클 150초 멈춤 + 반복 로그인 시도(계정 플래그 위험) 방지
+      7) 로그인 실패(캡챠 등) 시 그 채널을 LOGIN_BACKOFF_SEC 동안 '재로그인 시도'만 건너뜀
+         → 반복 자동 로그인(계정 플래그 위험) 방지. 단, 매 사이클 로그인 상태는 확인해
+           그 사이 수동 로그인이 됐으면 백오프를 즉시 풀고 수집(화면 바로 반영)한다.
       8) persistent=True(기본): 원격 디버깅 브라우저를 '최초 1회'만 띄우고
          이후 실행은 그 브라우저에 연결(재사용). 앱을 껐다 켜도 로그인 유지.
     """
     PAGE_LOAD_TIMEOUT = 45
     RECYCLE_AFTER_SEC = 6 * 3600
-    LOGIN_BACKOFF_SEC = 30 * 60         # 로그인 실패 후 재시도 안 하는 시간(30분)
+    LOGIN_BACKOFF_SEC = 10 * 60         # 로그인 실패 후 재시도 안 하는 시간(10분)
 
     def __init__(self, headless: bool = False, persistent: bool = True):
         self.headless = headless
@@ -385,14 +386,13 @@ class BrowserHub:
         self.tabs[ch.key] = self.driver.current_window_handle
 
     def collect(self, ch: "BaseChannel") -> list:
-        """탭 재로드 + 로그인 보장 + 스크랩. 실패 시 예외를 올린다(시트 보호)."""
-        from selenium.common.exceptions import NoSuchWindowException
+        """탭 재로드 + 로그인 보장 + 스크랩. 실패 시 예외를 올린다(시트 보호).
 
-        # 로그인 실패 백오프 중이면 즉시 스킵(로그인 재시도/멈춤 없이)
-        until = self._backoff.get(ch.key, 0.0)
-        if until and time.monotonic() < until:
-            mins = int((until - time.monotonic()) / 60) + 1
-            raise RuntimeError(f"로그인 실패 백오프 중 — 약 {mins}분 후 재시도")
+        백오프 중이어도 페이지를 열어 로그인 상태 '확인'은 한다:
+          · 그 사이 수동 로그인이 됐으면 → 백오프 즉시 해제하고 수집(화면 바로 반영)
+          · 아직 미로그인이면 → 재로그인은 '시도하지 않고' 남은 백오프만큼 건너뜀
+            (반복 자동 로그인으로 계정이 플래그되는 것 방지)"""
+        from selenium.common.exceptions import NoSuchWindowException
 
         with self.lock:
             self._accept_alert()                   # 이전 채널의 잔여 alert 정리(연쇄 차단 방지)
@@ -406,6 +406,13 @@ class BrowserHub:
             self._accept_alert(2.0)                # 미로그인/세션만료 등 늦게 뜨는 alert까지 대기해서 닫음
             ch.dismiss_popups(self.driver)
             if not ch.is_logged_in(self.driver):
+                # 백오프 중이면 재로그인은 시도하지 않고 남은 시간만큼 건너뜀
+                # (수동 로그인은 위 is_logged_in 통과로 이미 걸러졌으니 여기 안 옴)
+                until = self._backoff.get(ch.key, 0.0)
+                if until and time.monotonic() < until:
+                    mins = int((until - time.monotonic()) / 60) + 1
+                    raise RuntimeError(f"로그인 실패 백오프 중 — 약 {mins}분 후 재시도")
+
                 print(f"[{ch.name}] 세션 만료 → 재로그인")
                 try:
                     ok = ch.login(self.driver)
@@ -420,7 +427,7 @@ class BrowserHub:
                 self.driver.get(ch.LIST_URL)
                 self._accept_alert(2.0)
                 ch.dismiss_popups(self.driver)
-            self._backoff.pop(ch.key, None)        # 로그인 정상 → 백오프 해제
+            self._backoff.pop(ch.key, None)        # 로그인 정상(수동 포함) → 백오프 해제
             return ch.scrape(self.driver)
 
     def maybe_recycle(self) -> None:

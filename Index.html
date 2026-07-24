@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <base target="_top">
+  <style>
+    :root {
+      --bg: #f4f6f8; --surface: #ffffff; --surface-2: #fafbfc;
+      --border: #e3e7ec; --text: #191d23; --text-2: #5b6570; --text-3: #8a929c;
+      --accent: #0d9488; --warn: #d97706; --crit: #e5484d; --crit-soft: #fdecec;
+      --shadow: 0 1px 2px rgba(20,30,45,.04), 0 2px 8px rgba(20,30,45,.05);
+      --radius: 12px; color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101317; --surface: #191d23; --surface-2: #1e242b;
+        --border: #2a313a; --text: #e9ecef; --text-2: #a4adb7; --text-3: #79828d;
+        --accent: #2dd4bf; --warn: #fbbf24; --crit: #ff6369; --crit-soft: #2a1a1c;
+        --shadow: 0 1px 2px rgba(0,0,0,.25), 0 2px 10px rgba(0,0,0,.3);
+        color-scheme: dark;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text); line-height: 1.5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic",
+        "맑은 고딕", "Apple SD Gothic Neo", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 22px 60px; }
+    /* 소리 켜기 안내 배너(오디오 미잠금 + 알람 상황에서만) */
+    .soundhint {
+      position: fixed; left: 50%; top: 14px; transform: translateX(-50%);
+      z-index: 100; cursor: pointer; font: inherit; font-size: 14px; font-weight: 800;
+      color: #fff; background: var(--crit); border: none; border-radius: 999px;
+      padding: 12px 22px; box-shadow: 0 6px 20px rgba(0,0,0,.28);
+      animation: hintpulse 1.2s ease-in-out infinite;
+    }
+    .soundhint[hidden] { display: none; }
+    @keyframes hintpulse { 0%,100% { transform: translateX(-50%) scale(1); } 50% { transform: translateX(-50%) scale(1.05); } }
+    @media (prefers-reduced-motion: reduce) { .soundhint { animation: none; } }
+    header {
+      display: flex; align-items: stretch; gap: 16px; flex-wrap: wrap;
+      padding-bottom: 20px; margin-bottom: 22px; border-bottom: 1px solid var(--border);
+    }
+    /* 왼쪽: 2열 그리드(1열=제목/시각, 2열=미확인·알람 / 수집중·상태).
+       → 2열 시작점이 두 줄에서 같아져 '미확인 상담'과 '수집 중'이 같은 열에서 시작한다. */
+    .hleft {
+      flex: 1 1 auto; min-width: 0; display: grid;
+      grid-template-columns: auto 1fr; align-items: center; gap: 12px 16px;
+    }
+    /* 미확인 상담 + 알람 끄기(2열, 첫 줄) */
+    .halarm { display: flex; align-items: center; gap: 10px; }
+    /* 수집중·작동중·새로고침(2열, 둘째 줄) */
+    .hrow-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    /* 오른쪽: 채널별 최종 업데이트 시각(각 시트 A1). 왼쪽 2줄 높이를 통째로 씀. */
+    .chtimes {
+      align-self: stretch; display: grid; grid-auto-flow: column;
+      grid-template-rows: repeat(3, 1fr); align-content: center; gap: 5px 20px;
+      padding: 10px 16px; border-radius: 12px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .chtimes[hidden] { display: none; }
+    .chtimes .ct-item { display: flex; align-items: baseline; justify-content: space-between;
+                        gap: 10px; font-size: 11.5px; white-space: nowrap; }
+    .chtimes .ct-name { color: var(--text-2); font-weight: 600; }
+    .chtimes .ct-ago { color: var(--text-3); font-variant-numeric: tabular-nums; }
+    .chtimes .ct-item.stale .ct-ago { color: var(--crit); font-weight: 700; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+    .brand .dot {
+      width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+    .ts { font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+    /* 미확인 상담 = 헤더 히어로. 미확인이 있으면 붉게 강조. */
+    .total {
+      display: flex; align-items: baseline; gap: 8px;
+      padding: 10px 18px; border-radius: 999px; background: var(--crit-soft);
+      border: 1px solid color-mix(in srgb, var(--crit) 35%, transparent);
+    }
+    .total.ok {
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+      border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    .total .lbl { font-size: 13px; color: var(--text-2); font-weight: 700; }
+    .total b { font-size: 26px; font-weight: 800; color: var(--crit); font-variant-numeric: tabular-nums; line-height: 1; }
+    .total.ok b { color: var(--accent); }
+    .total .unit { font-size: 13px; color: var(--text-2); }
+    /* 수집 중인 PC 이름 배지 */
+    .host {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
+      white-space: nowrap; color: var(--text-2);
+      background: var(--surface-2); border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .host[hidden] { display: none; }
+    .host::before { content: "🖥"; font-size: 11px; }
+    /* 수집기가 돌고 있으면 초록, 멈췄으면 회색 */
+    .host.on {
+      color: #0f9d6e; background: color-mix(in srgb, #10b981 10%, transparent);
+      border-color: color-mix(in srgb, #10b981 30%, transparent);
+    }
+    .host.off { opacity: .75; }
+    .status { font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
+    .status.live {
+      color: #0f9d6e; background: color-mix(in srgb, #10b981 13%, transparent);
+      border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
+    }
+    .status.dead {
+      color: var(--crit); background: var(--crit-soft);
+      border: 1px solid color-mix(in srgb, var(--crit) 30%, transparent);
+    }
+    /* 루프는 살아있지만 일부 채널 수집이 실패한 상태 */
+    .status.warn {
+      color: #b26b00; background: color-mix(in srgb, #f59e0b 15%, transparent);
+      border: 1px solid color-mix(in srgb, #f59e0b 38%, transparent);
+    }
+
+    /* ── 즉시 새로고침 버튼 ─────────────────────────────── */
+    .refresh {
+      display: inline-flex; align-items: center; gap: 6px;
+      font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+      padding: 8px 14px; border-radius: 999px; white-space: nowrap;
+      border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--accent);
+      transition: background .12s, border-color .12s, transform .05s;
+    }
+    .refresh:hover { background: color-mix(in srgb, var(--accent) 16%, transparent);
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+    .refresh:active { transform: translateY(1px); }
+    .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .refresh:disabled { opacity: .6; cursor: default; }
+    .refresh .ic { display: inline-block; line-height: 1; }
+    .refresh.spinning .ic { animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .refresh.spinning .ic { animation: none; } }
+
+    /* ── 알람 끄기 버튼 (헤더) ─────────────────────────────── */
+    .bell {
+      display: inline-flex; align-items: center; gap: 7px;
+      font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+      padding: 9px 15px; border-radius: 999px; white-space: nowrap;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text-2);
+      transition: background .12s, border-color .12s, color .12s, transform .05s;
+    }
+    .bell:active { transform: translateY(1px); }
+    .bell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .bell[hidden] { display: none; }
+    /* 울리는 중: 붉게 강조 + 흔들림 */
+    .bell.ringing {
+      color: #fff; background: var(--crit); border-color: transparent;
+      animation: bellshake 1s ease-in-out infinite;
+    }
+    .bell.ringing .ic { display: inline-block; transform-origin: 50% 10%; }
+    /* 잠재움: 조용한 회색 */
+    .bell.muted { color: var(--text-3); }
+    @keyframes bellshake {
+      0%, 100% { transform: rotate(0); }
+      15% { transform: rotate(-11deg); } 30% { transform: rotate(9deg); }
+      45% { transform: rotate(-6deg); } 60% { transform: rotate(4deg); } 75% { transform: rotate(-2deg); }
+    }
+    @media (prefers-reduced-motion: reduce) { .bell.ringing { animation: none; } }
+
+    .tiles {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+      gap: 12px; margin-bottom: 30px;
+    }
+    .tile {
+      position: relative; display: flex; flex-direction: column;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 14px 13px; box-shadow: var(--shadow); overflow: hidden;
+      transition: border-color .12s, box-shadow .12s;
+    }
+    .tile.active { border-color: color-mix(in srgb, var(--ch) 42%, var(--border)); }
+    .tile::before {
+      content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+      background: var(--ch); opacity: .16;
+    }
+    .tile.active::before { opacity: 1; }
+    .tile.failed::before { background: var(--warn); opacity: 1; }
+    .tile .thead { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+    .tile .ico {
+      width: 30px; height: 30px; border-radius: 9px; flex: none;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: color-mix(in srgb, var(--ch) 14%, transparent); color: var(--ch);
+    }
+    .tile .ico svg { width: 18px; height: 18px; }
+    .tile.zero .ico { opacity: .75; }
+    .tile.failed .ico { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+    .tile .cname {
+      font-size: 13px; font-weight: 600; color: var(--text-2);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .tile .num {
+      font-size: 38px; font-weight: 800; letter-spacing: -.02em; line-height: 1.05;
+      margin: 6px 0 1px; font-variant-numeric: tabular-nums; color: var(--text);
+    }
+    .tile.active .num { color: var(--ch); }
+    .tile.zero .num { color: var(--text-3); }
+    .tile.failed .num { color: var(--warn); }
+    .tile .sub { font-size: 12px; color: var(--text-3); font-weight: 500; }
+    .tile .flag {
+      align-self: flex-start; display: inline-flex; align-items: center; gap: 5px;
+      margin-top: 9px; padding: 3px 9px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; color: var(--crit); background: var(--crit-soft);
+    }
+    .tile .flag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--crit); }
+    .tile.zero .flag { display: none; }
+    .flag.err { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+    .flag.err::before { background: var(--warn); }
+    .tile .bal {
+      margin-top: 11px; margin-bottom: 13px; padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums;
+    }
+    .tile .bal .b { font-weight: 700; color: var(--text); }
+    .tile .bal .note { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px; }
+    .sec-h { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; }
+    .sec-h h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
+    .sec-h .cnt { font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 760px; }
+    /* 열 너비: '내용' 열을 줄여 '이름' 칸을 확보(이름이 두 줄로 쪼개지지 않게) */
+    thead th:nth-child(1), tbody td:nth-child(1) { width: 106px; }  /* 채널 */
+    thead th:nth-child(2), tbody td:nth-child(2) { width: 116px; }  /* 이름 */
+    thead th:nth-child(3), tbody td:nth-child(3) { width: auto;  }  /* 내용 (남는 공간 흡수) */
+    thead th:nth-child(4), tbody td:nth-child(4) { width: 158px; }  /* 시각 */
+    thead th:nth-child(5), tbody td:nth-child(5) { width: 132px; }  /* 연락처 */
+    thead th:nth-child(6), tbody td:nth-child(6) { width: 108px; }  /* 바로가기 */
+    thead th {
+      text-align: left; font-size: 11.5px; font-weight: 700; letter-spacing: .03em;
+      color: var(--text-3); text-transform: uppercase; padding: 11px 16px;
+      background: var(--surface-2); border-bottom: 1px solid var(--border);
+    }
+    tbody td {
+      padding: 12px 16px; font-size: 13.5px; border-bottom: 1px solid var(--border);
+      color: var(--text); vertical-align: middle;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: var(--surface-2); }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px;
+      border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
+      background: color-mix(in srgb, var(--ch) 12%, transparent);
+      color: color-mix(in srgb, var(--ch) 72%, var(--text));
+      border: 1px solid color-mix(in srgb, var(--ch) 30%, transparent);
+    }
+    .chip .cico { display: inline-flex; align-items: center; color: var(--ch); }
+    .chip .cico svg { width: 13px; height: 13px; }
+    td.nm { font-weight: 600; white-space: nowrap; }
+    td.tm, td.ph { color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    td.ct { color: var(--text-2); }
+    td.go-cell { text-align: right; white-space: nowrap; }
+    .go {
+      display: inline-flex; align-items: center; gap: 4px; text-decoration: none;
+      font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+      color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+      background: color-mix(in srgb, var(--accent) 7%, transparent);
+      padding: 5px 11px; border-radius: 8px; transition: background .12s, border-color .12s;
+    }
+    .go:hover {
+      background: color-mix(in srgb, var(--accent) 15%, transparent);
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .tile .go { margin-top: auto; width: 100%; justify-content: center; }
+    .empty { padding: 34px; text-align: center; color: var(--text-3); font-size: 13.5px; }
+    @media (max-width: 560px) {
+      .wrap { padding: 20px 14px 44px; }
+      .chtimes { align-self: stretch; width: 100%; grid-template-rows: repeat(2, 1fr); }
+      .brand h1 { font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 소리 켜기 안내: 브라우저 정책상 페이지를 한 번 클릭해야 알람 소리가 난다 -->
+  <button class="soundhint" id="soundHint" hidden type="button">🔔 클릭해서 알람 소리 켜기</button>
+  <div class="wrap">
+    <header>
+      <!-- 왼쪽: 2열 그리드 → 1열(제목/시각) · 2열(미확인·알람 / 수집·상태) -->
+      <div class="hleft">
+        <!-- 1열·1행: 제목 -->
+        <div class="brand"><span class="dot"></span><h1>상담 통합 대시보드</h1></div>
+        <!-- 2열·1행: 미확인 상담 + 알람 끄기(순서: 미확인 → 알람) -->
+        <div class="halarm">
+          <div class="total" id="totalBox">
+            <span class="lbl">미확인 상담</span>
+            <b id="total">0</b><span class="unit">건</span>
+          </div>
+          <!-- 알람 벨: 미확인 ≥ 1 이면 나타남 -->
+          <button class="bell" id="bell" hidden type="button" aria-live="polite"
+                  title="알람 끄기 (단축키 F4)">
+            <span class="ic">🔔</span><span id="bellTxt">알람 끄기</span>
+          </button>
+        </div>
+        <!-- 1열·2행: 업데이트 시각 -->
+        <span class="ts" id="ts">불러오는 중…</span>
+        <!-- 2열·2행: 수집 PC · 작동 상태 · 새로고침 -->
+        <div class="hrow-sub">
+          <!-- 수집 중인 PC 이름(스탬프의 ' · 호스트명'에서 추출) -->
+          <span class="host" id="host" hidden></span>
+          <span class="status" id="status"></span>
+          <!-- 즉시 새로고침: 클릭 시 곧바로 구글시트 재조회 -->
+          <button class="refresh" id="refreshBtn" type="button" title="지금 새로고침">
+            <span class="ic">🔄</span><span>새로고침</span>
+          </button>
+        </div>
+      </div>
+      <!-- 오른쪽: 채널별 최종 업데이트 시각(각 시트 A1). 왼쪽 2줄 높이 전체 사용 -->
+      <div class="chtimes" id="chtimes" hidden></div>
+    </header>
+    <section class="tiles" id="tiles"></section>
+    <div class="sec-h"><h2>미확인 상세</h2><span class="cnt" id="detailCnt"></span></div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>채널</th><th>이름</th><th>내용</th><th>시각</th><th>연락처</th><th></th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <script>
+    const CH = {
+      "강남언니": "#EC4899", "바비톡": "#8B5CF6", "네이버지도": "#03C75A",
+      "온라인상담": "#1E90FF", "온라인예약": "#FF9500", "카카오톡": "#E0AC00",
+      "인스타": "#C13584"
+    };
+    const URLS = {
+      "강남언니":   "https://partner.gangnamunni.com/consultation",
+      "바비톡":     "https://client.babitalk.com/ask",
+      "네이버지도": "https://partner.booking.naver.com/bizes/762603/booking-list-view",
+      "온라인상담": "https://www.byulstar.com/manager/main/counsel/counsel_list.php",
+      "온라인예약": "https://www.byulstar.com/manager/online/list.php",
+      "카카오톡":   "https://business.kakao.com/_hxlKxcxd/chats",
+      "인스타":     "https://www.instagram.com/direct/inbox/"
+    };
+    // 채널별 대표 아이콘 (인라인 SVG · 외부 이미지 의존 없음)
+    const ICO = {
+      "강남언니":   '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
+      "바비톡":     '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+      "네이버지도": '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+      "온라인상담": '<path d="M3 11h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4a1 1 0 0 1-1-1v-6a9 9 0 0 1 18 0v6a1 1 0 0 1-1 1h-2a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>',
+      "온라인예약": '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="m9 16 2 2 4-4"/>',
+      "카카오톡":   '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+      "인스타":     '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>'
+    };
+    const icon = name =>
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round">' +
+      (ICO[name] || '<circle cx="12" cy="12" r="9"/>') + '</svg>';
+
+    const esc = s => (s == null ? "" : String(s))
+      .replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+    const DOWK = ["일", "월", "화", "수", "목", "금", "토"];
+    const pad = n => String(n).padStart(2, "0");
+    const fmtTime = s => {
+      if (s instanceof Date) {
+        return s.getFullYear() + "-" + pad(s.getMonth() + 1) + "-" + pad(s.getDate()) +
+          " (" + DOWK[s.getDay()] + ") " + pad(s.getHours()) + ":" + pad(s.getMinutes());
+      }
+      s = (s == null ? "" : String(s)).trim();
+      const m = s.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/);
+      if (!m) return s;
+      const dow = DOWK[new Date(+m[1], +m[2] - 1, +m[3]).getDay()];
+      return m[1] + "-" + m[2] + "-" + m[3] + " (" + dow + ") " + pad(m[4]) + ":" + m[5];
+    };
+    const sortTime = s => {
+      if (s instanceof Date) return s.getTime();
+      const m = (s == null ? "" : String(s)).match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})/);
+      return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime() : 0;
+    };
+    const ALIVE_MIN = 12;
+    // 수집기 하트비트가 이 분수를 넘으면 '중지됨'으로 본다
+    // (total.py 의 SHEET_LOCK_STALE_SEC = 420초 와 맞춤)
+    const COLLECTOR_STALE_MIN = 7;
+    const minsAgo = updated => {
+      const m = String(updated || "").match(/(\d{4})-(\d{2})-(\d{2}).*?(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      if (!m) return null;
+      const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)).getTime();
+      return Math.max(0, Math.round((Date.now() - t) / 60000));
+    };
+    // 경과 분 → 'n일 n시간 n분' (0인 단위는 생략, 0분이면 '방금')
+    const fmtAgo = mins => {
+      if (mins == null) return "";
+      if (mins <= 0) return "방금";
+      const d = Math.floor(mins / 1440);
+      const h = Math.floor((mins % 1440) / 60);
+      const m = mins % 60;
+      const p = [];
+      if (d) p.push(d + "일");
+      if (h) p.push(h + "시간");
+      if (m || !p.length) p.push(m + "분");
+      return p.join(" ");
+    };
+
+    // ════════════════════════════════════════════════════════════
+    //  알람 (Web Audio · 외부 파일 없이 생성)
+    // ════════════════════════════════════════════════════════════
+    let audioCtx = null, beepTimer = null, audioUnlocked = false;
+    let ackLevel = 0;      // 사용자가 마지막으로 '알람 끄기' 한 시점의 미확인 건수
+    let ringing = false;   // 현재 소리가 울려야 하는 상태인지
+    let nextBeepAt = 0;    // 다음 비프를 예약한 오디오시각(초) — 백그라운드 대비 선예약
+    const BEEP_GAP = 3;    // 비프 간격(초)
+    const BEEP_AHEAD = 30; // 미리 예약해 둘 길이(초). 숨은 탭 타이머 지연 대비
+
+    // ── 알람 허용 시간대 (한국시각 KST 기준) ─────────────────
+    // 이 시간 밖(야간)에는 미확인이 쌓여도 소리를 내지 않는다.
+    // 화면 표시·탭 제목·붉은 강조는 그대로 유지되고 '소리'만 죽인다.
+    // PC 표준시간대가 한국이 아니어도 항상 KST(UTC+9)로 판정한다.
+    const ALARM_FROM = 8 * 60 + 30;    // 08:30 (KST)
+    const ALARM_TO   = 19 * 60 + 30;   // 19:30 (KST)
+    const KST_OFFSET = 9 * 60;         // UTC+9
+    const hhmm = m => pad(Math.floor(m / 60)) + ":" + pad(m % 60);
+    // 지금이 KST 로 몇 시 몇 분인지(자정부터의 분)
+    const kstMinutes = () => {
+      const d = new Date();
+      return (d.getUTCHours() * 60 + d.getUTCMinutes() + KST_OFFSET) % 1440;
+    };
+    function inAlarmWindow() {
+      const m = kstMinutes();
+      // FROM < TO 면 같은 날 구간, FROM > TO 면 자정을 넘는 구간으로 처리
+      return ALARM_FROM <= ALARM_TO
+        ? (m >= ALARM_FROM && m < ALARM_TO)
+        : (m >= ALARM_FROM || m < ALARM_TO);
+    }
+
+    let masterGain = null;   // 모든 비프가 지나가는 볼륨 노드(끌 때 즉시 음소거용)
+    function unlockAudio() {                       // 첫 사용자 제스처에서 오디오 활성화
+      try {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          masterGain = audioCtx.createGain();
+          masterGain.gain.value = 1;
+          masterGain.connect(audioCtx.destination);
+        }
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        audioUnlocked = true;
+        updateSoundHint();
+        if (ringing) startBeep();                 // 이미 울릴 상태면 바로 재생
+      } catch (e) { /* 오디오 미지원 환경 무시 */ }
+    }
+    // 어떤 상호작용이든 오디오 잠금 해제(브라우저 자동재생 정책상 1회 제스처 필요)
+    ["pointerdown", "keydown", "touchstart"].forEach(ev =>
+      document.addEventListener(ev, unlockAudio, { passive: true }));
+
+    // 절대 오디오시각 t 에 '딩-동' 2음을 예약(오디오 스레드가 정확히 재생 → 백그라운드에도 울림)
+    function beepAt(t) {
+      [880, 1174].forEach((freq, i) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine"; osc.frequency.value = freq;
+        const start = t + i * 0.2;
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(0.25, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.28);
+        osc.connect(gain).connect(masterGain);    // 마스터 노드 경유(끌 때 즉시 음소거)
+        osc.start(start); osc.stop(start + 0.3);
+      });
+    }
+    // 지금부터 BEEP_AHEAD 초까지의 비프를 한꺼번에 예약(부족분만 채움)
+    function scheduleBeeps() {
+      if (!audioCtx || !ringing) return;
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const now = audioCtx.currentTime;
+      if (nextBeepAt < now) nextBeepAt = now + 0.05;
+      while (nextBeepAt < now + BEEP_AHEAD) {
+        beepAt(nextBeepAt);
+        nextBeepAt += BEEP_GAP;
+      }
+    }
+    function startBeep() {
+      if (!audioUnlocked) return;
+      if (masterGain) masterGain.gain.value = 1;    // 음소거 해제
+      nextBeepAt = 0;
+      scheduleBeeps();                              // 즉시 선예약(백그라운드여도 울리기 시작)
+      if (!beepTimer) beepTimer = setInterval(scheduleBeeps, 10000);  // 10초마다 보충
+    }
+    function stopBeep() {
+      if (beepTimer) { clearInterval(beepTimer); beepTimer = null; }
+      nextBeepAt = 0;
+      // 이미 예약된(최대 30초치) 비프를 즉시 음소거 — 끈 뒤에도 울리는 것 방지
+      if (masterGain && audioCtx) {
+        masterGain.gain.cancelScheduledValues(audioCtx.currentTime);
+        masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
+      }
+    }
+
+    // total(미확인 합계)에 따라 알람 상태 갱신
+    function updateAlarm(total) {
+      const bell = document.getElementById("bell");
+      const txt = document.getElementById("bellTxt");
+      if (total <= 0) {                            // 전부 확인됨 → 알람 해제
+        ackLevel = 0; ringing = false; stopBeep();
+        bell.hidden = true; bell.className = "bell";
+        return;
+      }
+      bell.hidden = false;
+      // 미확인이 '지난 확인 시점보다 늘었으면' 다시 울림(새 상담 유입).
+      // 단, 알람 허용 시간대(08:30~19:30) 밖이면 울리지 않는다.
+      const quiet = !inAlarmWindow();
+      ringing = !quiet && total > ackLevel;
+      if (ringing) {
+        bell.className = "bell ringing";
+        txt.textContent = "알람 끄기 (" + total + "건) · F4";
+        bell.title = "알람 끄기 (단축키 F4)";
+        startBeep();
+      } else if (quiet) {
+        bell.className = "bell muted";
+        txt.textContent = "알람 시간 아님 (" + total + "건)";
+        bell.title = "알람은 한국시각 " + hhmm(ALARM_FROM) + "~" + hhmm(ALARM_TO) + " 에만 울립니다";
+        stopBeep();
+      } else {
+        bell.className = "bell muted";
+        txt.textContent = "알람 꺼짐 (" + total + "건)";
+        bell.title = "알람 끄기 (단축키 F4)";
+        stopBeep();
+      }
+      updateSoundHint();
+    }
+    // 소리가 아직 잠겨있고(클릭 전) 울릴 상황이면 '소리 켜기' 안내를 띄운다
+    function updateSoundHint() {
+      const hint = document.getElementById("soundHint");
+      if (!hint) return;
+      hint.hidden = !(ringing && !audioUnlocked);
+    }
+    // 알람 잠재우기(=현재 미확인 건수를 '확인함'으로 기록). 벨 클릭 / F4 공용.
+    function ackAlarm() {
+      const bell = document.getElementById("bell");
+      if (bell.hidden) return;                 // 울릴 것이 없으면 무시
+      const total = parseInt(document.getElementById("total").textContent) || 0;
+      ackLevel = total;          // 이보다 더 늘어나기 전까지 조용
+      ringing = false; stopBeep();
+      bell.className = "bell muted";
+      document.getElementById("bellTxt").textContent = "알람 꺼짐 (" + total + "건)";
+    }
+    document.getElementById("bell").addEventListener("click", ackAlarm);
+
+    // F4 = 알람 끄기 단축키. 페이지를 한 번 클릭해 포커스가 있어야 동작한다.
+    document.addEventListener("keydown", e => {
+      if (e.key === "F4" && !e.altKey) {       // Alt+F4(창 닫기)는 건드리지 않음
+        e.preventDefault();
+        ackAlarm();
+      }
+    });
+
+    function render(data) {
+      // 스탬프는 '2026-07-21 (화) 15:25:58 업데이트 완료 · YSG' 형태.
+      // 뒤의 PC 이름을 떼어 별도 배지로 보여준다(어느 PC가 수집 중인지 구분).
+      const raw = String(data.updated || "");
+      const sep = raw.lastIndexOf(" · ");
+      const host = sep > -1 ? raw.slice(sep + 3).trim() : "";
+      document.getElementById("ts").textContent = sep > -1 ? raw.slice(0, sep) : raw;
+
+      // 수집기 동작 여부: 시트 H1(소유 PC)·H2(하트비트)로 판정.
+      // 수집기는 매 사이클(3분) 하트비트를 갱신하므로, STALE 을 넘으면 멈춘 것.
+      // GUI 를 닫으면 수집기도 따라 종료되므로 사실상 'GUI 켜짐'과 같다.
+      const lockHost = String(data.lockOwner || "").split("|")[0].trim();
+      const beatMins = minsAgo(data.lockBeat);
+      const running = !!lockHost && beatMins != null && beatMins <= COLLECTOR_STALE_MIN;
+      const shownHost = lockHost || host;
+
+      const hostEl = document.getElementById("host");
+      hostEl.hidden = !shownHost;
+      hostEl.className = "host " + (running ? "on" : "off");
+      // 멈춘 경우 얼마나 됐는지 'n일 n시간 n분' 으로 함께 표시
+      hostEl.textContent = shownHost +
+        (running ? " · 수집 중"
+                 : (beatMins == null ? " · 중지됨" : " · 중지됨 " + fmtAgo(beatMins) + " 전"));
+      hostEl.title = running
+        ? `${shownHost} 에서 수집기가 실행 중입니다 (하트비트 ${fmtAgo(beatMins)} 전)`
+        : (beatMins == null
+            ? "수집기가 실행 중이 아닙니다"
+            : `수집기가 멈춘 것으로 보입니다 (마지막 하트비트 ${fmtAgo(beatMins)} 전)`);
+
+      // 오른쪽: 채널별 최종 업데이트 시각(각 시트 A1). Code.gs 가 channelTimes 로 넘김.
+      const ctEl = document.getElementById("chtimes");
+      const ctList = data.channelTimes || [];
+      if (ctList.length) {
+        ctEl.hidden = false;
+        ctEl.innerHTML = ctList.map(c => {
+          const a = minsAgo(c.updated);
+          const ago = a == null ? "기록 없음" : fmtAgo(a) + " 전";
+          const stale = a != null && a > COLLECTOR_STALE_MIN;   // 7분 넘으면 붉게
+          return '<div class="ct-item' + (stale ? " stale" : "") + '">' +
+            '<span class="ct-name">' + esc(c.name) + '</span>' +
+            '<span class="ct-ago">' + esc(ago) + '</span></div>';
+        }).join("");
+      } else {
+        ctEl.hidden = true;
+      }
+
+      const mins = minsAgo(data.updated);
+      const st = document.getElementById("status");
+
+      // 실패 채널은 count 가 숫자가 아니라 사유 문자열('로그인 실패' 등).
+      // 집계에서 0으로 묻히므로 따로 센다. note 에는 예외 원문이 들어온다.
+      const chs = data.channels || [];
+      const failedChs = chs.filter(c => isNaN(parseInt(c.count)));
+      const nFail = failedChs.length;
+
+      st.title = nFail
+        ? failedChs.map(c => c.name + ": " + c.count + (c.note ? "\n   " + c.note : "")).join("\n")
+        : "";
+      if (mins == null) { st.className = "status"; st.textContent = ""; }
+      else if (mins > ALIVE_MIN) { st.className = "status dead"; st.textContent = "🔴 중단됨 · " + fmtAgo(mins) + " 전"; }
+      else if (nFail) {
+        const kinds = [...new Set(failedChs.map(c => c.count))].join(" / ");
+        st.className = "status warn";
+        st.textContent = "🟠 " + kinds + " " + nFail + "/" + chs.length + " · " + fmtAgo(mins) + " 전";
+      }
+      else { st.className = "status live"; st.textContent = "🟢 작동 중 · " + fmtAgo(mins) + " 전"; }
+
+      const total = chs.reduce((s, c) => s + (parseInt(c.count) || 0), 0);
+      document.getElementById("total").textContent = total;
+      // 탭 제목에 미확인 건수 표시(백그라운드 탭에서도 눈으로 확인 가능)
+      document.title = (total > 0 ? "🔴(" + total + ") " : "") + "상담 통합 대시보드";
+      // 실패가 있으면 미확인 0건이어도 '정상(초록)'으로 보이지 않게 한다
+      document.getElementById("totalBox").classList.toggle("ok", total === 0 && !nFail);
+      updateAlarm(total);        // ← 알람 판정
+
+      document.getElementById("tiles").innerHTML = (data.channels || []).map(c => {
+        const color = CH[c.name] || "#888";
+        const url = URLS[c.name] || "#";
+        const failed = isNaN(parseInt(c.count));      // 숫자 아님 → count 가 곧 실패 사유
+        const num = failed ? 0 : parseInt(c.count);
+        const active = num > 0;
+        // 실패 시 note 는 예외 원문이라 잔액 밑에 붙이지 않고 타일 툴팁으로 뺀다
+        const bal = c.balance
+          ? '<div class="bal">잔액 <span class="b">' + esc(c.balance) + '</span>' +
+            (c.note && !failed ? '<span class="note">' + esc(c.note) + '</span>' : '') + '</div>'
+          : '';
+        const body = failed
+          ? '<div class="num">!</div><div class="sub">' + esc(c.count || "수집 실패") + '</div>' +
+            '<div class="flag err">⚠️ 확인 필요</div>'
+          : '<div class="num">' + num + '</div><div class="sub">미확인 상담</div>' +
+            '<div class="flag">확인 필요</div>';
+        const cls = failed ? "failed" : (active ? "active" : "zero");
+        const tip = failed && c.note ? ' title="' + esc(c.note) + '"' : '';
+        return '<div class="tile ' + cls + '" style="--ch:' + color + '"' + tip + '>' +
+          '<div class="thead"><span class="ico">' + icon(c.name) + '</span>' +
+          '<span class="cname">' + esc(c.name) + '</span></div>' +
+          body + bal +
+          '<a class="go" href="' + esc(url) + '" target="_blank" rel="noopener">바로가기 ↗</a>' +
+        '</div>';
+      }).join("");
+
+      // 카카오톡(상대시각) 최상단 → 나머지 최신순
+      const sk = r => r[0] === "카카오톡" ? 9e15 : sortTime(r[3]);
+      const items = (data.items || []).slice().sort((a, b) => sk(b) - sk(a));
+      document.getElementById("detailCnt").textContent = items.length + "건";
+      document.getElementById("rows").innerHTML = items.length ? items.map(r => {
+        const color = CH[r[0]] || "#888";
+        const url = URLS[r[0]] || "#";
+        return '<tr>' +
+          '<td><span class="chip" style="--ch:' + color + '"><span class="cico">' + icon(r[0]) + '</span>' + esc(r[0]) + '</span></td>' +
+          '<td class="nm">' + esc(r[1]) + '</td>' +
+          '<td class="ct">' + esc(r[2]) + '</td>' +
+          '<td class="tm">' + esc(fmtTime(r[3])) + '</td>' +
+          '<td class="ph">' + (esc(r[4]) || "—") + '</td>' +
+          '<td class="go-cell"><a class="go" href="' + esc(url) + '" target="_blank" rel="noopener">바로가기 ↗</a></td>' +
+        '</tr>';
+      }).join("") : '<tr><td colspan="6" class="empty">미확인 상담이 없습니다 ✓</td></tr>';
+    }
+
+    function setRefreshing(on) {
+      const b = document.getElementById("refreshBtn");
+      if (!b) return;
+      b.disabled = on;
+      b.classList.toggle("spinning", on);
+    }
+
+    function load() {
+      setRefreshing(true);
+      google.script.run
+        .withSuccessHandler(d => { render(d); setRefreshing(false); })
+        .withFailureHandler(e => {
+          document.getElementById("ts").textContent = "불러오기 오류: " + e;
+          setRefreshing(false);
+        })
+        .getDashboard();
+    }
+
+    // 새로고침 버튼: 즉시 재조회
+    document.getElementById("refreshBtn").addEventListener("click", () => { unlockAudio(); load(); });
+
+    load();
+    // 폴링은 백그라운드에서도 계속 돈다(안 그러면 다른 창 볼 때 새 상담 알람을 놓침).
+    // 화면에 보일 땐 10초, 백그라운드일 땐 30초로 늦춰 할당량을 아낀다.
+    let pollTimer = null;
+    function startPolling() {
+      clearInterval(pollTimer);
+      const interval = document.visibilityState === "visible" ? 10000 : 30000;
+      pollTimer = setInterval(load, interval);
+    }
+    startPolling();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        // 브라우저가 숨은 탭의 오디오를 중단했을 수 있으니 복구 + 울릴 상태면 재예약
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+        if (ringing) startBeep();
+        load();                                              // 돌아오면 즉시 1회
+      }
+      startPolling();                                        // 주기 재설정
+    });
+  </script>
+</body>
+</html>
