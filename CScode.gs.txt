@@ -1,0 +1,81 @@
+/**
+ * 상담 통합 대시보드 - 서버(Code.gs)
+ * '대시보드2' 시트를 읽어 웹앱(Index.html)에 데이터 제공.
+ */
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/1mEP6kO0t8v3Fac7C8a3tsAxIyq5jrSTaaKo6zdkQpB0/edit";
+
+// ※ total.py 의 DASHBOARD_TAB 과 반드시 같아야 한다.
+const TAB = "대시보드2";
+
+// 각 채널 시트(A1 에 '…업데이트 완료 · PC' 스탬프가 있음). 인스타는 스크랩 대상 아님.
+const CHANNEL_TABS = ["강남언니", "바비톡", "네이버지도", "온라인상담", "온라인예약", "카카오톡"];
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile("Index")
+    .setTitle("상담 통합 대시보드")
+    .addMetaTag("viewport", "width=device-width, initial-scale=1");
+}
+
+/** 대시보드 시트 → {updated, channels[], items[], lockOwner, lockBeat, channelTimes[]} */
+function getDashboard() {
+  const ss = SpreadsheetApp.openByUrl(SHEET_URL);
+  const ws = ss.getSheetByName(TAB);
+  const last = Math.max(ws.getLastRow(), 12);
+  // A~H 까지 읽는다. H1=수집기 소유 PC, H2=하트비트 (수집기 동작 표시용)
+  const v = ws.getRange(1, 1, last, 8).getValues();
+
+  const updated = String(v[0][3] || "");   // D1: 업데이트 시각
+
+  // 요약 블록: '채널'+'미확인' 헤더 다음 ~ '합계'/빈 행 전까지
+  let ss2 = -1;
+  for (let i = 0; i < v.length; i++) {
+    if (String(v[i][0]).trim() === "채널" && String(v[i][1]).trim() === "미확인") { ss2 = i + 1; break; }
+  }
+  const channels = [];
+  if (ss2 >= 0) for (let i = ss2; i < v.length; i++) {
+    const name = String(v[i][0]).trim();
+    if (!name || name === "합계") break;
+    channels.push({
+      name: name,
+      // ※ Number() 로 바꾸면 '로그인 실패' 같은 사유가 NaN→0 이 되어
+      //   실패가 '0건'으로 둔갑한다. 반드시 문자열 그대로 넘길 것.
+      count: String(v[i][1] == null ? "" : v[i][1]).trim(),
+      balance: String(v[i][2] || ""),
+      note: String(v[i][3] || "")
+    });
+  }
+
+  // 상세 블록: '채널'+'이름' 헤더 다음 ~ 빈 행 전까지
+  let ds = -1;
+  for (let i = 0; i < v.length; i++) {
+    if (String(v[i][0]).trim() === "채널" && String(v[i][1]).trim() === "이름") { ds = i + 1; break; }
+  }
+  const items = [];
+  if (ds >= 0) for (let i = ds; i < v.length; i++) {
+    if (!String(v[i][0]).trim()) break;
+    items.push([0, 1, 2, 3, 4].map(function (j) { return cellStr_(v[i][j]); }));
+  }
+
+  // 수집기 잠금(= 동작 표시). 수집기가 매 사이클 H2 를 갱신한다.
+  const lockOwner = String(v[0][7] || "").trim();   // H1: 'PC이름|PID'
+  const lockBeat = cellStr_(v[1][7]).trim();        // H2: 'yyyy-MM-dd HH:mm:ss'
+
+  // 채널별 최종 업데이트 시각 = 각 채널 시트의 A1
+  const channelTimes = CHANNEL_TABS.map(function (name) {
+    const sh = ss.getSheetByName(name);
+    return { name: name, updated: sh ? cellStr_(sh.getRange("A1").getValue()) : "" };
+  });
+
+  return {
+    updated: updated, channels: channels, items: items,
+    lockOwner: lockOwner, lockBeat: lockBeat, channelTimes: channelTimes
+  };
+}
+
+/** 셀 값을 문자열로. 날짜(Date)는 'yyyy-MM-dd HH:mm' 로 (요일은 화면에서 붙임). */
+function cellStr_(x) {
+  if (Object.prototype.toString.call(x) === "[object Date]") {
+    return Utilities.formatDate(x, "Asia/Seoul", "yyyy-MM-dd HH:mm");
+  }
+  return String(x == null ? "" : x);
+}
