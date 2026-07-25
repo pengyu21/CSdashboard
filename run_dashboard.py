@@ -21,7 +21,8 @@ import sys
 import time
 
 from total import (BrowserHub, classify_error, claim_sheet_lock, refresh_sheet_lock,
-                   release_sheet_lock, write_channel_sheet, write_dashboard,
+                   release_sheet_lock, start_heartbeat, write_channel_sheet,
+                   write_dashboard,
                    GangnamUnniChannel, BabitalkChannel, NaverMapChannel,
                    OnlineConsultChannel, OnlineBookingChannel, KakaoTalkChannel)
 
@@ -75,6 +76,11 @@ def main() -> None:
         return
     print(f"[잠금] 수집기 잠금 획득: {owner}")
 
+    # 하트비트를 수집 사이클과 분리해 45초마다 백그라운드로 찍는다.
+    # → 순회가 오래 걸려도 다른 PC 는 '살아있음'을 정확히 알고(오인 종료 방지),
+    #   이 수집기가 죽으면 3분 안에 다른 PC 가 인계받는다(구 7분).
+    stop_beat = start_heartbeat() if not once else None
+
     hub = BrowserHub(headless=False).start()
     try:
         while True:
@@ -82,7 +88,7 @@ def main() -> None:
             one_cycle(hub)
             if once:
                 break
-            # 하트비트 갱신 + 소유권 확인.
+            # 소유권 확인(하트비트 자체는 백그라운드 스레드가 갱신).
             # 시트 API 오류(쿼터 등)로 실패해도 수집은 계속한다 —
             # 여기서 예외가 올라가면 수집기가 통째로 죽는다(실제로 그랬음).
             try:
@@ -96,6 +102,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n[종료] 사용자 중단")
     finally:
+        if stop_beat:
+            stop_beat.set()             # 백그라운드 하트비트 중단
         hub.quit()
         release_sheet_lock()
 

@@ -154,18 +154,47 @@ def collector_lock_held() -> bool:
     return False
 
 
+def _build_chrome(opts):
+    """크롬 드라이버 인스턴스 생성.
+
+    드라이버 확보 순서:
+      1) Selenium Manager(셀레니움 4.6+ 내장) — service 없이 Chrome() 호출하면
+         설치된 크롬 버전에 맞는 드라이버를 ~/.cache/selenium 에 '버전별'로 캐시.
+         이미 있으면 재다운로드/덮어쓰기를 안 하므로 '실행 중 exe 덮어쓰기 →
+         WinError 5(액세스 거부)' 문제가 원천적으로 안 생긴다.
+      2) 실패 시 webdriver_manager 폴백. 폴백 중 PermissionError(캐시 파일 잠김)면
+         잠긴 .wdm 캐시를 지우고 1회 재시도한다.
+    """
+    from selenium import webdriver
+
+    try:                                   # 1) Selenium Manager (권장)
+        return webdriver.Chrome(options=opts)
+    except Exception as e:
+        print(f"[driver] Selenium Manager 실패({type(e).__name__}) → webdriver_manager 폴백")
+
+    from selenium.webdriver.chrome.service import Service
+    from webdriver_manager.chrome import ChromeDriverManager
+    try:                                   # 2) webdriver_manager
+        return webdriver.Chrome(
+            service=Service(ChromeDriverManager().install()), options=opts)
+    except PermissionError:
+        # 잠긴/손상된 .wdm 캐시 제거 후 1회 재시도(재다운로드).
+        wdm = Path.home() / ".wdm"
+        print(f"[driver] 캐시 잠김 → {wdm} 삭제 후 재시도")
+        shutil.rmtree(wdm, ignore_errors=True)
+        return webdriver.Chrome(
+            service=Service(ChromeDriverManager().install()), options=opts)
+
+
 def make_driver(channel_key: str, headless: bool = True,
                 debugger_address: Optional[str] = None):
     """크롬 드라이버 생성. debugger_address 가 있으면 '이미 떠 있는 브라우저'에 연결."""
     from selenium import webdriver
-    from selenium.webdriver.chrome.service import Service
-    from webdriver_manager.chrome import ChromeDriverManager
 
     opts = webdriver.ChromeOptions()
     if debugger_address:            # 상주 브라우저에 연결(새 창 안 띄움)
         opts.add_experimental_option("debuggerAddress", debugger_address)
-        return webdriver.Chrome(
-            service=Service(ChromeDriverManager().install()), options=opts)
+        return _build_chrome(opts)
 
     profile = CHROME_PROFILE_DIR / channel_key
     profile.mkdir(parents=True, exist_ok=True)
@@ -178,9 +207,7 @@ def make_driver(channel_key: str, headless: bool = True,
         opts.add_argument("--window-size=1920,1080")
     else:
         opts.add_argument("--start-maximized")
-    return webdriver.Chrome(
-        service=Service(ChromeDriverManager().install()), options=opts
-    )
+    return _build_chrome(opts)
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -622,6 +649,7 @@ class BabitalkChannel(BaseChannel):
     SHEET_CLEAR = "B3:Q1000"
     N_COLS = 16                      # B~Q
     MIN_COLS = 14                    # 이보다 적으면 데이터행 아님(그룹행/빈행) → 스킵
+    NAME_COL = 1                     # cols 내 '고객정보' 인덱스. 셀 첫 줄=국적(국기 라벨)
     DATE_COL = 14                    # cols 내 '신청일시' 인덱스(→ 시트 P열)
     CSMEMO_COL = 13                  # cols 내 'CS메모' 인덱스(→ 시트 O열)
     NOISE = {"arrow_right"}          # material-symbols 아이콘 글자 제거
@@ -680,6 +708,29 @@ class BabitalkChannel(BaseChannel):
         wait.until(lambda d: "/login" not in d.current_url)
         return "/login" not in driver.current_url
 
+    @staticmethod
+    def _memo_text(driver, td) -> str:
+        """CS메모 셀에서 아이콘('+' add 등)만 뺀 '실제 메모 텍스트'를 반환.
+        미작성(신규) 셀은 add 아이콘만 있어 ''(빈값)이 된다 → 이게 신규 판정 기준.
+
+        ⚠️ 실제 DOM: 메모 텍스트도 '<button>' 안(<div>)에 들어있다.
+           · 빈 셀:  <button><span class=material-symbols-rounded>add</span>…</button>
+           · 메모有: <button><div>실제 메모…</div><span class=MuiTouchRipple/></button>
+           예전엔 button 을 통째로 제거해서 메모 텍스트까지 날아가 '전부 신규'로
+           오분류됐다. → button 은 남기고 '아이콘 span·ripple'만 제거한다."""
+        try:
+            txt = driver.execute_script(
+                "var c=arguments[0].cloneNode(true);"
+                "c.querySelectorAll('svg,[class*=material-symbols],"
+                "[class*=material-icons],[class*=MuiTouchRipple],i')"
+                ".forEach(function(e){e.remove();});"
+                "return (c.textContent||'').trim();", td)
+        except Exception:
+            txt = td.get_attribute("textContent") or ""
+        # 아이콘 잔여 리거처 토큰('add','+' 등) 제거 후 남는 순수 텍스트만
+        return " ".join(t for t in (txt or "").split()
+                        if t not in ("add", "+", "arrow_right", "note_add", "edit"))
+
     def scrape(self, driver) -> List[dict]:
         """/ask 테이블에서 CS메모(O열) 비어있는 신규(=CS 미확인)만 B~Q로 추출. 실패 시 예외."""
         from selenium.webdriver.common.by import By
@@ -704,13 +755,22 @@ class BabitalkChannel(BaseChannel):
                         tc = (tds[i].get_attribute("textContent") or "").strip()
                         if tc:
                             lines = [tc]
-                    cols.append(" ".join(l for l in lines if l not in self.NOISE))
+                    lines = [l for l in lines if l not in self.NOISE]
+                    # 고객정보 셀은 [국적, 이름] 두 줄(국기 라벨 '대한민국' 등이 첫 줄).
+                    # 첫 줄(국적)을 떼고 이름만 남긴다 — 국적이 무엇이든(외국인 포함) 동작.
+                    if i == self.NAME_COL and len(lines) >= 2:
+                        lines = lines[1:]
+                    cols.append(" ".join(lines))
                 else:
                     cols.append("")
             # 실데이터 아닌 빈 행(고객정보·이벤트명 둘 다 없음) → 스킵
             if not cols[1].strip() and not cols[3].strip():
                 continue
-            # 신규 = CS메모(cols[13]) 비어있음(=CS 미확인). 메모 있으면 제외.
+            # CS메모칸: 미작성(신규)이면 '+' 버튼만 있으므로, 버튼/아이콘을 뺀
+            # '실제 메모 텍스트'로 다시 채워 판정·기록한다(시트 O열도 깨끗해짐).
+            if self.CSMEMO_COL < len(tds):
+                cols[self.CSMEMO_COL] = self._memo_text(driver, tds[self.CSMEMO_COL])
+            # 신규 = CS메모 비어있음(=CS 미확인). 실제 메모 있으면 제외.
             if cols[self.CSMEMO_COL].strip():
                 continue
             out.append({"cols": cols})
@@ -1837,7 +1897,12 @@ DASHBOARD_TAB = "대시보드2"
 _LAST_WRITTEN_STAMP = ""        # write_dashboard 가 마지막으로 쓴 D1 값(외부 writer 탐지용)
 SHEET_LOCK_OWNER_CELL = "H1"
 SHEET_LOCK_BEAT_CELL = "H2"
-SHEET_LOCK_STALE_SEC = 420      # 하트비트가 이보다 오래되면 죽은 것으로 간주(3분 주기×2+여유)
+# 하트비트가 이보다 오래되면 그 PC 는 죽은 것으로 보고 잠금을 인계한다.
+# 하트비트를 수집 사이클과 분리해 HEARTBEAT_SEC(45초)마다 독립적으로 찍으므로,
+# 살아있는 수집기는 이 안에 반드시 여러 번 갱신한다 → 짧게 잡아도 오인 종료 없음.
+# (예전엔 사이클당 1회만 찍어 간격이 최대 300초까지 벌어져 420초로 크게 잡아야 했다)
+SHEET_LOCK_STALE_SEC = 180      # 3분. 다른 PC 종료 후 인계 대기시간(구 420초→180초)
+HEARTBEAT_SEC = 45              # 하트비트 갱신 주기(초). 사이클과 무관하게 백그라운드로 찍음
 
 
 def _machine_id() -> str:
@@ -1941,6 +2006,43 @@ def release_sheet_lock() -> None:
                       value_input_option="RAW")
     except Exception:
         pass
+
+
+def beat_sheet_lock() -> bool:
+    """하트비트(H1 소유자 + H2 시각)를 1회 갱신. 내가 소유자일 때만 쓴다.
+    다른 PC 가 소유자로 바뀌었으면 False(=인계됨) → 호출부가 하트비트를 멈춘다."""
+    ws = _lock_ws()
+    owner, _ = _read_lock(ws)
+    me = _machine_id()
+    # 남이 가져갔으면(같은 PC 이름의 잔여 잠금은 내 것으로 회수) 중단
+    if owner and owner != me and owner.split("|")[0] != socket.gethostname():
+        return False
+    _write_lock(ws, me)
+    return True
+
+
+def start_heartbeat() -> threading.Event:
+    """백그라운드에서 HEARTBEAT_SEC 마다 하트비트를 갱신하는 스레드 시작.
+
+    수집 순회(one_cycle)가 오래 걸려도 하트비트는 이 스레드가 계속 찍으므로,
+    다른 PC 는 이 수집기가 '살아있음'을 정확히 안다 → SHEET_LOCK_STALE_SEC 를
+    짧게(3분) 잡아도 라이브 수집기가 오인 종료되지 않는다.
+    반환된 Event 의 .set() 을 호출하면 다음 주기에 스레드가 멈춘다."""
+    stop = threading.Event()
+
+    def loop():
+        # stop.wait(t): t초 대기하다 stop 이 set 되면 True 반환 → 즉시 종료
+        while not stop.wait(HEARTBEAT_SEC):
+            try:
+                if not beat_sheet_lock():
+                    print("[하트비트] 잠금이 다른 PC로 인계됨 → 하트비트 중단")
+                    sys.stdout.flush()
+                    return
+            except Exception:
+                pass                    # 일시적 시트 오류는 무시(다음 주기 재시도)
+
+    threading.Thread(target=loop, daemon=True).start()
+    return stop
 
 
 # 대시보드에 표시할 채널 순서
